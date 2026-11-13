@@ -369,7 +369,9 @@
         if (!session.legacy && !entries.length) continue;
         visible++;
         const total = session.legacy ? session.total : entries.reduce((sum,e) => sum+e.duration,0);
-        const first = entries[0]?.subjectId || session.subjectId || this.draft.activeSubjectId;
+        const visibleDefault = this.data.subjects.find(s => !s.hidden)?.id || this.draft.activeSubjectId;
+        const candidate = entries[0]?.subjectId || session.subjectId;
+        const first = this.data.subjects.some(s => s.id === candidate && !s.hidden) ? candidate : visibleDefault;
         const item = el('article',undefined,'history-item'); item.append(el('h3',session.legacy ? `Historical session · ${session.label || 'Unknown date'}` : new Date(session.createdAt).toLocaleString()),el('p',`${pretty(total)} · ${entries.length || session.blocks?.length || 0} blocks`));
         if (session.legacy) item.append(el('p','Historical archive only. Its time is already represented by migrated diary totals.','muted'));
         const details = el('details'); details.append(el('summary','View / edit entries'));
@@ -390,7 +392,7 @@
       this.toast(kept ? 'Block added to the draft.' : 'Block under 2 minutes discarded.');
     }
     chooseSubject(sid) {
-      if (this.stale || sid === this.draft.activeSubjectId || !this.data.subjects.some(s => s.id === sid)) return;
+      if (this.stale || sid === this.draft.activeSubjectId || !this.data.subjects.some(s => s.id === sid && !s.hidden)) return;
       const hadTime = C.draftTimes(this.draft).block > 0, kept = C.closeBlock(this.draft);
       this.draft.activeSubjectId = sid; this.persistDraft(); this.renderAll();
       if (hadTime && !kept) this.toast('Previous subject’s block under 2 minutes discarded.');
@@ -465,7 +467,18 @@
       if (!duration || !C.validDate(date)) { $('entryError').textContent = 'Enter a valid date and positive duration.'; return; }
       if (this.mutate(data => {
         if (parsed?.kind === 'entry' && parsed.subject !== 'Overall Work') sid = C.subject(data,parsed.subject).id;
-        if (this.entryId) { const entry = data.entries.find(e => e.id === this.entryId); if (!entry) throw new Error('Entry no longer exists.'); Object.assign(entry,{duration,date,subjectId:sid}); }
+        if (this.entryId) {
+          const entry = data.entries.find(e => e.id === this.entryId);
+          if (!entry) throw new Error('Entry no longer exists.');
+          if (entry.startedAt && entry.endedAt) {
+            const span = Date.parse(entry.endedAt) - Date.parse(entry.startedAt);
+            if (!Number.isFinite(span) || duration > span) {
+              delete entry.startedAt;
+              delete entry.endedAt;
+            }
+          }
+          Object.assign(entry,{duration,date,subjectId:sid});
+        }
         else data.entries.push({id:C.id(),date,subjectId:sid,duration,source:'manual'});
       },'Study entry saved.')) this.close('entryModal');
     }
@@ -641,7 +654,17 @@
         case 'sync-notes': this.showSync(value); break;
         case 'stamp': { const totals = C.totals(this.data,value), text = `[Study summary] ${[...totals.bySubject].map(([sid,ms]) => this.subjectName(sid)+': '+pretty(ms)).join('; ') || 'No study time'}`; this.mutate(data => { data.notes[value] = [data.notes[value],text].filter(Boolean).join('\n'); },'Summary added to notes.'); break; }
         case 'delete-session': this.mutate(data => { data.sessions = data.sessions.filter(s => s.id !== value); data.entries = data.entries.filter(e => e.sessionId !== value); },null,'Session deleted'); break;
-        case 'new-session': if (C.draftTimes(this.draft).total) { this.toast('Finish the current session first.'); return; } this.chooseSubject(value); this.close('historyModal'); this.switchTab('timer'); this.toggleTimer(); break;
+        case 'new-session': {
+          if (C.draftTimes(this.draft).total) { this.toast('Finish the current session first.'); return; }
+          const targetSubject = this.data.subjects.some(s => s.id === value && !s.hidden)
+            ? value
+            : this.data.subjects.find(s => !s.hidden)?.id;
+          if (targetSubject) this.chooseSubject(targetSubject);
+          this.close('historyModal');
+          this.switchTab('timer');
+          this.toggleTimer();
+          break;
+        }
       }
     }
     bind() {

@@ -123,7 +123,13 @@
   function syncEntries(data, date, text) {
     const excluded = new Map();
     for (const batch of data.imports) for (const line of batch.lines[date] || []) excluded.set(line, (excluded.get(line)||0)+1);
-    const previous = new Map(data.entries.filter(e => e.date === date && e.source === 'sync' && e.noteLine).map(e => [e.noteLine,e.subjectId]));
+    const previous = new Map();
+    for (const e of data.entries) {
+      if (e.date === date && e.source === 'sync' && e.noteLine) {
+        if (!previous.has(e.noteLine)) previous.set(e.noteLine, []);
+        previous.get(e.noteLine).push(e.subjectId);
+      }
+    }
     const entries = []; const errors = [];
     String(text).split('\n').forEach((line,i) => {
       // Stamped summaries are plain notes, never study input.
@@ -132,9 +138,14 @@
       if (parsed.kind === 'error') errors.push(`Line ${i+1}: ${parsed.error}`);
       if (parsed.kind !== 'entry') return;
       if ((excluded.get(parsed.line)||0) > 0) { excluded.set(parsed.line, excluded.get(parsed.line)-1); return; }
-      if (previous.has(parsed.line)) {
-        parsed.subjectId = previous.get(parsed.line);
-        parsed.subject = data.subjects.find(s => s.id === parsed.subjectId).name;
+      const priorSubjects = previous.get(parsed.line);
+      if (priorSubjects && priorSubjects.length) {
+        const prevId = priorSubjects.shift();
+        const prevSubject = data.subjects.find(s => s.id === prevId);
+        if (prevSubject) {
+          parsed.subjectId = prevId;
+          parsed.subject = prevSubject.name;
+        }
       }
       entries.push(parsed);
     });

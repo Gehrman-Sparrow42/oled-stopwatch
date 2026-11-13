@@ -338,3 +338,15 @@ test('resyncing unchanged notes retains renamed subject identities', () => {
   C.applySync(data,date,C.syncEntries(data,date,'10m Math'));
   assert.equal(data.entries[0].subjectId,sid); assert.equal(data.subjects.length,2); assert.equal(C.totals(data).total,10*minute);
 });
+test('resyncing duplicate same-day lines preserves distinct per-entry subject assignments', () => {
+  const data = fixture();
+  const [math, coding] = data.subjects;
+  const line = C.studyLine('30m Review').line;
+  data.entries.push(
+    { id: C.id(), date, subjectId: math.id, duration: 30 * minute, source: 'sync', noteLine: line },
+    { id: C.id(), date, subjectId: coding.id, duration: 30 * minute, source: 'sync', noteLine: line }
+  );
+  const resynced = C.syncEntries(data, date, '30m Review\n30m Review');
+  assert.equal(resynced.entries.length, 2);
+  assert.deepEqual(resynced.entries.map(e => e.subjectId), [math.id, coding.id]);
+});

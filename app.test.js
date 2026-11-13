@@ -345,3 +345,45 @@ test('manual-time shorthand chooses its subject without switching the active tim
   app.saveEntry({preventDefault(){}});
   assert.equal(app.data.entries[0].duration,120*60000); assert.equal(app.subjectName(app.data.entries[0].subjectId),'Coding'); assert.equal(app.draft.activeSubjectId,active);
 });
+
+test('hidden subjects cannot be reactivated via chooseSubject or new-session from history', () => {
+  const data = fixture();
+  const [math, coding] = data.subjects;
+  C.commitSession(data, 'hist-hidden', [{ date, subjectId: math.id, duration: 120000 }]);
+  math.hidden = true;
+  const { app, node } = harness({ [C.KEY]: JSON.stringify(data) });
+  app.load();
+  app.draft.activeSubjectId = coding.id;
+  app.chooseSubject(math.id);
+  assert.equal(app.draft.activeSubjectId, coding.id);
+
+  app.renderHistory();
+  const historyBtn = node('historyList').children[0].children.at(-1).children[0];
+  assert.equal(historyBtn.dataset.value, coding.id);
+  app.switchTab = () => {};
+  app.toggleTimer = () => {};
+  app.handleAction('new-session', math.id);
+  assert.equal(app.draft.activeSubjectId, coding.id);
+});
+
+test('editing a timed entry to exceed its observed span clears stale timestamps', () => {
+  const data = fixture();
+  C.commitSession(data, 'timed-expand', [{
+    date,
+    subjectId: data.subjects[0].id,
+    duration: 120000,
+    startedAt: '2026-10-06T10:00:00.000Z',
+    endedAt: '2026-10-06T10:02:00.000Z'
+  }]);
+  const { app, node } = harness({ [C.KEY]: JSON.stringify(data) });
+  app.load();
+  app.entryId = data.entries[0].id;
+  node('entryDuration').value = '2h';
+  node('entrySubject').value = data.subjects[0].id;
+  node('entryDate').value = date;
+  app.saveEntry({ preventDefault() {} });
+  assert.equal(app.data.entries[0].duration, 120 * 60000);
+  assert.equal(app.data.entries[0].startedAt, undefined);
+  assert.equal(app.data.entries[0].endedAt, undefined);
+  assert.equal(app.timeRange(app.data.entries[0]), 'Time range not recorded');
+});

@@ -1,15 +1,24 @@
+import socket
 import socketserver
 import threading
 import urllib.request
-from server import Handler
+
+from server import create_server
+
 
 def test_health():
-    server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+    server = create_server(0)
+    assert isinstance(server, socketserver.ThreadingTCPServer)
+    assert server.allow_reuse_address is True
     base_url = f"http://127.0.0.1:{server.server_address[1]}"
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
 
+    idle_client = None
     try:
+        # Hold an idle TCP connection open to verify another request does not block.
+        idle_client = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=5)
+
         req = urllib.request.urlopen(base_url + "/", timeout=5)
         status = req.status
         content = req.read().decode("utf-8")
@@ -40,6 +49,8 @@ def test_health():
 
         print("HEALTH CHECK PASSED: 200 OK for root and all assets!")
     finally:
+        if idle_client is not None:
+            idle_client.close()
         server.shutdown()
         server.server_close()
         t.join(timeout=5)
