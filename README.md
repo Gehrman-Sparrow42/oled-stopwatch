@@ -22,7 +22,9 @@ Run from the repository root:
 python server.py
 ```
 
-The server binds to `http://127.0.0.1:8110`. You can also open `index.html` directly. Browser storage belongs to its origin: direct-file mode, `localhost`, `127.0.0.1`, and different ports may have separate records. Use the same address consistently, or transfer a backup.
+The server binds to `http://127.0.0.1:8110` and syncs records, notes, settings, and active drafts to `data/chrono-state.json` (git-ignored) via `/api/state`, with atomic writes and rolling automatic backups in `data/backups/`. This allows Windows and Linux (or multiple browsers on the same machine) to share the same study history dynamically.
+
+For silent Windows startup without a console window, run `install_windows_autostart.bat` once (which registers `run_background.vbs` in Windows Startup). Opening `index.html` directly via `file://` automatically redirects to `http://127.0.0.1:8110/` when the local sync server is running and initialized, and falls back to browser `localStorage` if the server is offline.
 
 ## Study sessions
 

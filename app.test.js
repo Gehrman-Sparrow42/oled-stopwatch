@@ -387,3 +387,48 @@ test('editing a timed entry to exceed its observed span clears stale timestamps'
   assert.equal(app.data.entries[0].endedAt, undefined);
   assert.equal(app.timeRange(app.data.entries[0]), 'Time range not recorded');
 });
+
+test('remote file sync queues commits with expected revisions and marks stale on 409 conflicts', async () => {
+  const data = fixture();
+  const requests = [];
+  let nextStatus = 200;
+  const { app, context } = harness({ [C.KEY]: JSON.stringify(data) });
+  context.fetch = async (url, init) => {
+    requests.push({ url, method: init.method, body: JSON.parse(init.body) });
+    return {
+      status: nextStatus,
+      ok: nextStatus >= 200 && nextStatus < 300,
+      async json() { return nextStatus === 409 ? { error: 'Conflict' } : { ok: true }; }
+    };
+  };
+  app.load();
+  app.remoteSync = true;
+  app.remoteDataRevision = data.revision;
+  app.syncQueue = Promise.resolve();
+  const initialRevision = app.data.revision;
+
+  app.mutate(d => { d.notes[date] = 'Synced from Linux'; }, null);
+  await app.syncQueue;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/api/state');
+  assert.equal(requests[0].method, 'PUT');
+  assert.equal(requests[0].body.mode, 'commit');
+  assert.equal(requests[0].body.expectedDataRevision, initialRevision);
+  assert.equal(requests[0].body.data.notes[date], 'Synced from Linux');
+  assert.equal(app.remoteDataRevision, app.data.revision);
+
+  app.draft.elapsed = 15000;
+  app.draft.blockElapsed = 15000;
+  app.persistDraft();
+  await app.syncQueue;
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body.mode, 'draft');
+  assert.equal(requests[1].body.draft.elapsed, 15000);
+  assert.equal(requests[1].body.draft.documentToken, 'initial');
+
+  nextStatus = 409;
+  app.mutate(d => { d.notes[date] = 'Conflicting edit'; }, null);
+  await app.syncQueue;
+  assert.equal(app.stale, true);
+  assert.match(app.warning, /updated elsewhere/i);
+});

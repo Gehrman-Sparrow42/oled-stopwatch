@@ -2,6 +2,9 @@
 (function () {
   'use strict';
   const C = window.ChronoCore;
+  const LOCAL_SERVER_URL = 'http://127.0.0.1:8110';
+  const isHttpMode = () => typeof location === 'object' && (location.protocol === 'http:' || location.protocol === 'https:') && typeof fetch === 'function';
+  const isFileMode = () => typeof location === 'object' && location.protocol === 'file:' && typeof fetch === 'function';
   const $ = id => document.getElementById(id);
   function updateText(id,value) { const node = $(id); if (node.textContent !== value) node.textContent = value; }
   function updateDisabled(id,value) { const node = $(id); if (node.disabled !== value) node.disabled = value; }
@@ -33,14 +36,32 @@
       '.'+pad(precision === 3 ? Math.floor(ms%1000) : Math.floor(ms%1000/10),precision)];
   }
   class ChronoStudyApp {
-    constructor() {
+    constructor(options = {}) {
       this.storage = window.localStorage;
+      this.remoteSync = false;
+      this.remoteDataRevision = options.remoteDataRevision ?? null;
+      this.syncQueue = Promise.resolve();
+      this.syncFailed = false;
+      this.unloading = false;
+      this.suppressDraftSync = false;
       this.tab = 'timer'; this.focusMode = false; this.stale = false; this.raf = null;
       this.entryId = null; this.pendingImport = null; this.pendingRestore = null;
       this.audio = null; this.worker = null; this.fallbackTicker = null;
       this.lastCheckpoint = Date.now(); this.lastWall = Date.now(); this.lastMono = performance.now();
       this.noteTimers = new Map(); this.dirtyNotes = new Map();
-      this.load(); this.bind(); this.setupTicker(); this.renderAll();
+      const hydratedDraftRaw = this.storage.getItem(C.DRAFT_KEY);
+      this.load();
+      this.remoteSync = Boolean(options.remoteSync);
+      if (this.remoteSync) {
+        if (this.remoteDataRevision === null) this.syncCommit(null,true);
+        else if (hydratedDraftRaw !== this.storage.getItem(C.DRAFT_KEY)) {
+          const currentDraftRaw = this.storage.getItem(C.DRAFT_KEY);
+          if (currentDraftRaw) this.syncDraft(JSON.parse(currentDraftRaw));
+        }
+        const footer = document.querySelector?.('.app-footer');
+        if (footer) footer.textContent = 'Private · Synced to shared local file · Back up in Preferences';
+      }
+      this.bind(); this.setupTicker(); this.renderAll();
       window.addEventListener('storage', e => {
         if (e.key !== C.KEY && e.key !== C.DRAFT_KEY && e.key !== null) return;
         try {
@@ -55,9 +76,9 @@
         this.startFrames();
         this.flushNotes(); this.persistDraft();
       });
-      window.addEventListener('pagehide', () => { this.flushNotes(); this.persistDraft(); });
+      window.addEventListener('pagehide', () => { this.unloading = true; this.flushNotes(); this.persistDraft(); this.unloading = false; });
       window.addEventListener('beforeunload', e => {
-        this.flushNotes(); this.persistDraft();
+        this.unloading = true; this.flushNotes(); this.persistDraft(); this.unloading = false;
         if (this.dirtyNotes.size || this.draftWriteFailed) { e.preventDefault(); e.returnValue = ''; }
       });
       if (this.draft.needsReview || this.draft.legacyNotice) this.toast('Recovered draft is paused. Review it before saving.');
@@ -122,15 +143,64 @@
         const next = C.clone(this.draft); C.checkpoint(next);
         next.revision = C.id(); next.documentToken = this.data.restoreToken || 'initial';
         C.validateDraft(next,this.data); this.storage.setItem(C.DRAFT_KEY,JSON.stringify(next));
-        this.draftRevision = next.revision; this.draftWriteFailed = false; this.lastCheckpoint = Date.now(); return true;
+        this.draftRevision = next.revision; this.draftWriteFailed = false; this.lastCheckpoint = Date.now();
+        if (!this.suppressDraftSync) this.syncDraft(next);
+        return true;
       } catch (error) { this.draftWriteFailed = true; this.warn(`Draft could not be saved: ${error.message}. Download a backup before closing this page.`); return false; }
     }
-    markStale() {
+    sendState(payload) {
+      if (!this.remoteSync || typeof fetch !== 'function') return Promise.resolve();
+      const body = JSON.stringify(payload);
+      if (this.unloading && typeof navigator === 'object' && typeof navigator.sendBeacon === 'function') {
+        try {
+          const sent = navigator.sendBeacon('/api/state',new Blob([body],{type:'application/json'}));
+          if (sent) {
+            if (payload.mode === 'commit' && payload.data?.revision) this.remoteDataRevision = payload.data.revision;
+            return Promise.resolve();
+          }
+        } catch { /* Fall back to fetch below. */ }
+      }
+      const request = () => fetch('/api/state',{method:'PUT',headers:{'Content-Type':'application/json'},body})
+        .then(async res => {
+          if (res.status === 409) { this.markStale('Shared file was updated elsewhere. This tab is paused. Reload before editing.'); return; }
+          if (!res.ok) {
+            let detail = `HTTP ${res.status}`;
+            try { const err = await res.json(); if (err?.error) detail = err.error; } catch { /* Ignore non-JSON errors. */ }
+            throw new Error(detail);
+          }
+          if (payload.mode === 'commit' && payload.data?.revision) this.remoteDataRevision = payload.data.revision;
+          if (this.syncFailed && !this.stale) {
+            this.syncFailed = false;
+            const box = $('storageWarning'); if (box) box.hidden = true;
+          }
+        })
+        .catch(error => {
+          this.syncFailed = true;
+          this.warn(`Could not sync to shared file: ${error.message}. Changes are still kept in this browser.`);
+        });
+      this.syncQueue = (this.syncQueue || Promise.resolve()).then(request,request);
+      return this.syncQueue;
+    }
+    syncCommit(expectedDataRevision, includeDraft = false) {
+      if (!this.remoteSync) return Promise.resolve();
+      const payload = { mode:'commit', expectedDataRevision:expectedDataRevision ?? null, data:C.clone(this.data) };
+      if (includeDraft) {
+        const draftRaw = this.storage.getItem(C.DRAFT_KEY);
+        payload.draft = draftRaw ? JSON.parse(draftRaw) : (this.draft ? C.clone(this.draft) : null);
+        payload.preRestore = this.storage.getItem('chrono_focus_pre_restore');
+      }
+      return this.sendState(payload);
+    }
+    syncDraft(draft) {
+      if (!this.remoteSync) return Promise.resolve();
+      return this.sendState({ mode:'draft', draft:draft ? C.clone(draft) : null });
+    }
+    markStale(reason = 'Another tab changed your data or draft. This tab is paused. Reload before editing.') {
       if (this.stale) return;
       this.stale = true; C.pause(this.draft); this.renderTimer();
       $('activeSubject').disabled = true;
       for (const note of document.querySelectorAll('[data-note-date]')) note.readOnly = true;
-      this.warn('Another tab changed your data or draft. This tab is paused. Reload before editing.',true);
+      this.warn(reason,true);
     }
     warn(text, reload = false) {
       const box = $('storageWarning'); box.hidden = false; box.replaceChildren(el('span',text));
@@ -142,7 +212,8 @@
       if (this.stale) { this.toast('Reload this tab before editing.'); return false; }
       try {
         if (!this.flushNotes()) return false;
-        this.store.commit(change,undoLabel); this.updateUndo();
+        const previousRevision = this.data.revision;
+        this.store.commit(change,undoLabel); this.syncCommit(previousRevision); this.updateUndo();
         if (rerender) this.renderAll(); if (message) this.toast(message); return true;
       } catch (error) { this.warn(`Changes were not saved: ${error.message}`); return false; }
     }
@@ -507,7 +578,9 @@
     flushNotes() {
       if (!this.dirtyNotes.size) return true; if (this.stale) return false;
       try {
+        const previousRevision = this.data.revision;
         this.store.commit(data => { for (const [date,note] of this.dirtyNotes) data.notes[date] = note; });
+        this.syncCommit(previousRevision);
         for (const [date] of this.dirtyNotes) {
           clearTimeout(this.noteTimers.get(date)); const label = [...document.querySelectorAll('[data-save-date]')].find(n => n.dataset.saveDate === date); if (label) label.textContent = this.dirtyNotes.get(date).trim() ? 'Has notes' : 'Add a note';
         }
@@ -571,12 +644,16 @@
       if (!this.pendingRestore) return;
       if (C.draftTimes(this.draft).total || this.dirtyNotes.size || this.stale) { $('restoreError').textContent = 'Resolve the active session or reload changed data before restoring.'; return; }
       try {
-        const pending = this.pendingRestore; this.storage.setItem('chrono_focus_pre_restore',JSON.stringify(this.backupObject()));
+        const pending = this.pendingRestore, previousRevision = this.data.revision;
+        this.storage.setItem('chrono_focus_pre_restore',JSON.stringify(this.backupObject()));
         this.store.commit(data => {
           for (const key of Object.keys(data)) delete data[key];
           Object.assign(data,C.clone(pending.data),{restoreToken:C.id(),restoredDraft:pending.draft});
         });
-        this.loadDraft(); this.week = this.weekStart(new Date()); this.updateUndo(); this.renderAll(); this.close('restoreModal'); this.pendingRestore = null; this.toast('Backup restored. Previous data is available in Preferences.');
+        this.suppressDraftSync = true;
+        try { this.loadDraft(); } finally { this.suppressDraftSync = false; }
+        this.syncCommit(previousRevision,true);
+        this.week = this.weekStart(new Date()); this.updateUndo(); this.renderAll(); this.close('restoreModal'); this.pendingRestore = null; this.toast('Backup restored. Previous data is available in Preferences.');
       } catch (error) { $('restoreError').textContent = `Restore did not complete: ${error.message}`; }
     }
     updateUndo() {
@@ -584,7 +661,7 @@
       const available = this.store.undo && Date.now() <= this.store.undo.until && !this.dirtyNotes.size && !this.stale;
       $('undoBar').hidden = !available; if (available) { $('undoLabel').textContent = this.store.undo.label; $('toast').hidden = true; }
     }
-    undo() { try { this.store.undoLast(); this.updateUndo(); this.renderAll(); this.toast('Deletion undone.'); } catch (error) { this.toast(error.message); } }
+    undo() { try { const previousRevision = this.data.revision; this.store.undoLast(); this.syncCommit(previousRevision); this.updateUndo(); this.renderAll(); this.toast('Deletion undone.'); } catch (error) { this.toast(error.message); } }
     switchTab(tab) {
       if (!this.flushNotes()) return; if (tab === 'diary' && this.focusMode) this.toggleFocus(); this.tab = tab;
       for (const name of ['timer','diary']) { const selected = name === tab, title = name[0].toUpperCase()+name.slice(1); $('view'+title).hidden = !selected; $('tab'+title).setAttribute('aria-selected',String(selected)); $('tab'+title).tabIndex = selected ? 0 : -1; }
@@ -724,8 +801,51 @@
       });
     }
   }
-  function boot() {
-    try { window.chronoApp = new ChronoStudyApp(); }
+  async function probeLocalServer() {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 500) : null;
+    try {
+      const res = await fetch(`${LOCAL_SERVER_URL}/api/health`, { cache: 'no-store', ...(controller ? { signal: controller.signal } : {}) });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch { return null; }
+    finally { if (timer) clearTimeout(timer); }
+  }
+  async function hydrateFromServer() {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (res.status === 404) return { remoteSync: false, remoteDataRevision: null };
+    const contentType = res.headers?.get?.('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      if (res.ok) return { remoteSync: false, remoteDataRevision: null };
+      throw new Error(`Shared storage returned HTTP ${res.status}.`);
+    }
+    const remote = await res.json();
+    if (!res.ok) throw new Error(remote?.error || `Shared storage returned HTTP ${res.status}.`);
+    if (remote && remote.data) {
+      const validData = C.validate(remote.data);
+      const validDraft = remote.draft ? C.validateDraft(remote.draft, validData) : null;
+      window.localStorage.setItem(C.KEY, JSON.stringify(validData));
+      if (validDraft) window.localStorage.setItem(C.DRAFT_KEY, JSON.stringify(validDraft));
+      else window.localStorage.removeItem?.(C.DRAFT_KEY);
+      if (remote.preRestore !== undefined && remote.preRestore !== null) {
+        window.localStorage.setItem('chrono_focus_pre_restore', typeof remote.preRestore === 'string' ? remote.preRestore : JSON.stringify(remote.preRestore));
+      }
+      return { remoteSync: true, remoteDataRevision: validData.revision };
+    }
+    return { remoteSync: true, remoteDataRevision: null };
+  }
+  async function boot() {
+    try {
+      if (isFileMode()) {
+        const health = await probeLocalServer();
+        if (health?.ok && health.hasData) {
+          location.replace(`${LOCAL_SERVER_URL}/`);
+          return;
+        }
+      }
+      const options = isHttpMode() ? await hydrateFromServer() : { remoteSync: false, remoteDataRevision: null };
+      window.chronoApp = new ChronoStudyApp(options);
+    }
     catch (error) {
       $('app').replaceChildren(el('h1','CHRONO FOCUS'),el('p',`Stored data could not be opened: ${error.message}`,'notice'),el('p','Original data has been preserved. Download it for recovery, then reload after resolving storage access or invalid records.','muted'));
       const download = button('Download original data'); download.addEventListener('click',() => {

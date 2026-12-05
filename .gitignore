@@ -7,3 +7,6 @@ __pycache__/
 
 # Local screenshots and test snapshots.
 /artifacts/
+
+# Shared local runtime state and automatic backups.
+/data/
