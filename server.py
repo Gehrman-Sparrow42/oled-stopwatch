@@ -10,7 +10,7 @@ import threading
 import urllib.parse
 import webbrowser
 
-PORT = 8110
+PORT = 24810
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATA_FILE = os.path.join(DIRECTORY, "data", "chrono-state.json")
 MAX_BODY_BYTES = 20 * 1024 * 1024

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const C = window.ChronoCore;
-  const LOCAL_SERVER_URL = 'http://127.0.0.1:8110';
+  const LOCAL_SERVER_URL = 'http://127.0.0.1:24810';
   const isHttpMode = () => typeof location === 'object' && (location.protocol === 'http:' || location.protocol === 'https:') && typeof fetch === 'function';
   const isFileMode = () => typeof location === 'object' && location.protocol === 'file:' && typeof fetch === 'function';
   const $ = id => document.getElementById(id);

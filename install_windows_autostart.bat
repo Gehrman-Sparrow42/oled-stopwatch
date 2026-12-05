@@ -21,7 +21,7 @@ if errorlevel 1 (
 wscript.exe "%APP_DIR%\run_background.vbs"
 echo.
 echo CHRONO FOCUS background sync server is now installed for Windows Startup
-echo and running at http://127.0.0.1:8110
+echo and running at http://127.0.0.1:24810
 echo.
 echo Startup entry: %STARTUP_VBS%
 pause
