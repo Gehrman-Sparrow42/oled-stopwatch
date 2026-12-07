@@ -17,6 +17,16 @@ MAX_BODY_BYTES = 20 * 1024 * 1024
 MAX_AUTO_BACKUPS = 25
 
 
+def _detect_os() -> str | None:
+    if sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "macos"
+    return None
+
+
 class ConflictError(Exception):
     def __init__(self, current_revision: str):
         super().__init__("Shared state was modified by another session.")
@@ -267,7 +277,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 headers["Vary"] = "Origin"
             self._send_json(
                 200,
-                {"ok": True, "storage": "file", "hasData": self.state_store.has_data()},
+                {
+                    "ok": True,
+                    "storage": "file",
+                    "hasData": self.state_store.has_data(),
+                    "os": _detect_os(),
+                },
                 extra_headers=headers,
             )
             return
@@ -277,7 +292,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(403, {"error": "Cross-origin access is not allowed."})
                 return
             try:
-                self._send_json(200, self.state_store.read())
+                state = self.state_store.read()
+                state["os"] = _detect_os()
+                self._send_json(200, state)
             except (OSError, ValueError) as exc:
                 self._send_json(500, {"error": f"Could not read shared state: {exc}"})
             return

@@ -350,3 +350,42 @@ test('resyncing duplicate same-day lines preserves distinct per-entry subject as
   assert.equal(resynced.entries.length, 2);
   assert.deepEqual(resynced.entries.map(e => e.subjectId), [math.id, coding.id]);
 });
+test('OS origin is recorded on blocks, committed entries, and note syncs without inventing history', () => {
+  const data = fixture();
+  const [math] = data.subjects;
+  const draft = C.newDraft(math.id);
+  draft.running = true; draft.startedAt = 1_700_000_000_000;
+  assert.equal(C.closeBlock(draft, 1_700_000_000_000 + 2 * 60 * minute, 'linux'), true);
+  assert.equal(draft.blocks[0].os, 'linux');
+  assert.equal(C.validateDraft(draft, data).blocks[0].os, 'linux');
+  assert.equal(C.commitSession(data, 'os-session', draft.blocks), true);
+  assert.equal(data.entries[0].os, 'linux');
+
+  C.commitSession(data, 'win-session', [{ date, subjectId: math.id, duration: 2 * 60 * minute, os: 'windows' }]);
+  assert.deepEqual(C.osBreakdown(data.entries), [
+    { os: 'linux', label: 'Linux', duration: 2 * 60 * minute },
+    { os: 'windows', label: 'Windows', duration: 2 * 60 * minute }
+  ]);
+
+  // Mixed tagged and untagged entries group untagged duration under Other; all-untagged returns empty.
+  const untaggedOnly = [{ date, subjectId: math.id, duration: 30 * minute, source: 'legacy' }];
+  assert.deepEqual(C.osBreakdown(untaggedOnly), []);
+  assert.deepEqual(C.osBreakdown([...data.entries, ...untaggedOnly]), [
+    { os: 'linux', label: 'Linux', duration: 2 * 60 * minute },
+    { os: 'windows', label: 'Windows', duration: 2 * 60 * minute },
+    { os: 'unknown', label: 'Other', duration: 30 * minute }
+  ]);
+
+  // Note sync stamps new entries with current OS and preserves prior OS on unchanged lines.
+  C.applySync(data, date, C.syncEntries(data, date, '15m Math'), 'windows');
+  const synced = data.entries.find(e => e.source === 'sync');
+  assert.equal(synced.os, 'windows');
+  C.applySync(data, date, C.syncEntries(data, date, '15m Math\n20m Coding'), 'linux');
+  const resyncedEntries = data.entries.filter(e => e.source === 'sync');
+  assert.deepEqual(resyncedEntries.map(e => e.os), ['windows', 'linux']);
+
+  // Invalid OS values are rejected by validation.
+  const bad = C.clone(data);
+  bad.entries[0].os = 'dos';
+  assert.throws(() => C.validate(bad), /OS/);
+});

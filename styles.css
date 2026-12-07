@@ -58,6 +58,14 @@ details { border-top: 1px solid var(--line); } summary { cursor: pointer; paddin
 .entry-group > div { margin: 0 .75rem .75rem; padding-left: .5rem; border-left: 2px solid var(--line); }
 .day-entries .entry-group .entry-row { background: #000; }
 .entry-description .entry-time-range { color: var(--accent); margin-top: .3rem; font-variant-numeric: tabular-nums; }
+.os-breakdown { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; }
+.day-os-summary { margin: 0 0 .75rem; }
+.os-pill { display: inline-flex; align-items: center; gap: .35rem; padding: .12rem .45rem; border: 1px solid #262626; border-radius: 4px; background: #0c0c0c; color: var(--text); font-family: var(--mono); font-size: .72rem; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.os-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
+.os-pill-linux::before { background: #f5b969; }
+.os-pill-windows::before { background: #67b8ff; }
+.os-pill-macos::before { background: #c4c4c4; }
+.os-pill-unknown { color: var(--muted); }
 .entries-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .35rem; }
 .entries-header h4 { margin: 0; color: var(--muted); font-size: .7rem; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
 .add-time { color: var(--accent); font-size: .8rem; border-color: transparent; }

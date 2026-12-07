@@ -101,7 +101,10 @@ def test_health():
             # Health endpoint reports empty state initially and allows file:// Origin: null.
             code, headers, body = _request_json(base_url + "/api/health", headers={"Origin": "null"})
             assert code == 200
-            assert body == {"ok": True, "storage": "file", "hasData": False}
+            assert body["ok"] is True
+            assert body["storage"] == "file"
+            assert body["hasData"] is False
+            assert body["os"] in ("linux", "windows", "macos", None)
             assert headers.get("Access-Control-Allow-Origin") == "null"
 
             # Random internet origins do not receive CORS headers on health and are blocked on state.
@@ -118,11 +121,12 @@ def test_health():
             except urllib.error.HTTPError as exc:
                 assert exc.code == 404
 
-            # Initial GET /api/state returns empty marker.
+            # Initial GET /api/state returns empty marker and server OS.
             code, _, state = _request_json(base_url + "/api/state")
             assert code == 200
             assert state["empty"] is True
             assert state["data"] is None
+            assert state["os"] in ("linux", "windows", "macos", None)
 
             # Initial commit writes atomically without creating a backup yet.
             code, _, res = _request_json(

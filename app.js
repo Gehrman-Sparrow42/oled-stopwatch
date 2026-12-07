@@ -5,6 +5,11 @@
   const LOCAL_SERVER_URL = 'http://127.0.0.1:24810';
   const isHttpMode = () => typeof location === 'object' && (location.protocol === 'http:' || location.protocol === 'https:') && typeof fetch === 'function';
   const isFileMode = () => typeof location === 'object' && location.protocol === 'file:' && typeof fetch === 'function';
+  function detectClientOs() {
+    if (typeof navigator !== 'object' || !navigator) return undefined;
+    const raw = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+    return C.normalizeOs(raw);
+  }
   const $ = id => document.getElementById(id);
   function updateText(id,value) { const node = $(id); if (node.textContent !== value) node.textContent = value; }
   function updateDisabled(id,value) { const node = $(id); if (node.disabled !== value) node.disabled = value; }
@@ -38,6 +43,8 @@
   class ChronoStudyApp {
     constructor(options = {}) {
       this.storage = window.localStorage;
+      this.currentOs = C.normalizeOs(options.serverOs) || detectClientOs();
+      this.entryOsLoaded = false;
       this.remoteSync = false;
       this.remoteDataRevision = options.remoteDataRevision ?? null;
       this.syncQueue = Promise.resolve();
@@ -59,7 +66,8 @@
           if (currentDraftRaw) this.syncDraft(JSON.parse(currentDraftRaw));
         }
         const footer = document.querySelector?.('.app-footer');
-        if (footer) footer.textContent = 'Private · Synced to shared local file · Back up in Preferences';
+        const osSuffix = this.currentOs ? ` · ${C.OS_LABELS[this.currentOs]}` : '';
+        if (footer) footer.textContent = `Private · Synced to shared local file${osSuffix} · Back up in Preferences`;
       }
       this.bind(); this.setupTicker(); this.renderAll();
       window.addEventListener('storage', e => {
@@ -307,17 +315,32 @@
       const body = $('blocksBody'); body.replaceChildren(); $('blockCount').textContent = this.draft.blocks.length;
       if (!$('blocksDetails').open) return;
       for (const [i,b] of this.draft.blocks.entries()) {
-        const row = el('tr'); row.append(el('td',i+1),el('td',this.subjectName(b.subjectId)),el('td',pretty(b.duration)),el('td',this.displayDate(b.date)+(b.legacyCredited ? ' · already recorded' : ''))); body.append(row);
+        const row = el('tr');
+        const completed = [this.displayDate(b.date), b.os ? this.osLabel(b.os) : null, b.legacyCredited ? 'already recorded' : null].filter(Boolean).join(' · ');
+        row.append(el('td',i+1),el('td',this.subjectName(b.subjectId)),el('td',pretty(b.duration)),el('td',completed)); body.append(row);
       }
       if (!this.draft.blocks.length) { const row = el('tr'), cell = el('td','No completed draft blocks.'); cell.colSpan = 4; row.append(cell); body.append(row); }
       $('copyBlocks').disabled = !this.draft.blocks.length; $('exportCsv').disabled = !this.draft.blocks.length;
+    }
+    osLabel(os) { return C.OS_LABELS[os] || ''; }
+    osBreakdownText(entries) {
+      return C.osBreakdown(entries).map(part => `${part.label} ${pretty(part.duration)}`).join(' · ');
+    }
+    osBreakdownUI(entries, extraClass = '') {
+      const parts = C.osBreakdown(entries);
+      if (!parts.length) return null;
+      const box = el('div', undefined, extraClass ? `os-breakdown ${extraClass}` : 'os-breakdown');
+      for (const part of parts) box.append(el('span', `${part.label} ${pretty(part.duration)}`, `os-pill os-pill-${part.os}`));
+      return box;
     }
     entriesUI(entries, legacyBlocks = null) {
       const list = el('div');
       if (legacyBlocks) { for (const b of legacyBlocks) list.append(el('p',`${this.subjectName(b.subjectId)} · ${pretty(b.duration)}`,'muted')); return list; }
       for (const entry of entries) {
         const row = el('div',undefined,'entry-row'), description = el('div',undefined,'entry-description');
-        description.append(el('span',`${this.subjectName(entry.subjectId)} · ${pretty(entry.duration)}`),el('small',`${this.displayDate(entry.date)} · ${entry.source === 'legacy' ? 'Legacy daily total' : entry.source === 'sync' ? 'Synced note' : entry.source}`));
+        const sourceText = entry.source === 'legacy' ? 'Legacy daily total' : entry.source === 'sync' ? 'Synced note' : entry.source;
+        const meta = [this.displayDate(entry.date), sourceText, entry.os ? this.osLabel(entry.os) : null].filter(Boolean).join(' · ');
+        description.append(el('span',`${this.subjectName(entry.subjectId)} · ${pretty(entry.duration)}`),el('small',meta));
         if (this.settings.showTimeRanges) description.append(el('small',this.timeRange(entry),'entry-time-range'));
         const actions = el('div',undefined,'row-actions'); actions.append(button('Edit','edit-entry',entry.id),button('Delete','delete-entry',entry.id,'danger')); row.append(description,actions); list.append(row);
       }
@@ -348,6 +371,8 @@
         const group = el('details',undefined,'entry-group'); group.dataset.detail = `subject-${items[0].date}-${subjectId}`; group.open = expanded.has(group.dataset.detail);
         const summary = el('summary'), description = el('span',undefined,'group-description');
         description.append(el('strong',this.subjectName(subjectId)),el('small',`${items.length} ${items.length === 1 ? 'entry' : 'entries'} · View details`));
+        const osSummary = this.osBreakdownUI(items);
+        if (osSummary) description.append(osSummary);
         if (this.settings.showTimeRanges) {
           const timed = items.filter(item => item.startedAt && item.endedAt), missing = items.length-timed.length;
           const ranges = timed.map(item => this.timeRange(item));
@@ -379,6 +404,8 @@
         if (key === C.dateKey()) { name.append(el('span','TODAY','today-label')); card.classList.add('is-today'); }
         const dayTotal = el('span',pretty(total),'day-total'); if (!total) dayTotal.classList.add('is-empty');
         header.append(name,dayTotal); card.append(header);
+        const dayOs = this.osBreakdownUI(entries,'day-os-summary');
+        if (dayOs) card.append(dayOs);
         if (this.settings.showGoals) {
           const goal = el('div',undefined,'day-goal'), progress = el('progress'); progress.max = this.settings.goal*3600000; progress.value = total; progress.setAttribute('aria-label',`Daily goal for ${key}`);
           goal.append(progress,el('span',`${pretty(total)} / ${this.settings.goal}h goal`,'muted')); card.append(goal);
@@ -408,7 +435,10 @@
       $('todayWeek').textContent = weekLabel;
       $('todayWeek').setAttribute('aria-label',`${weekLabel}. Go to this week`);
       const average = summary.average;
-      $('weekTotal').textContent = pretty(summary.total); $('weekAverage').textContent = average.average === null ? '—' : pretty(average.average);
+      $('weekTotal').textContent = pretty(summary.total);
+      const weekOsText = this.osBreakdownText(summary.days.flatMap(day => day.entries));
+      $('weekOsBreakdown').textContent = weekOsText; $('weekOsBreakdown').hidden = !weekOsText;
+      $('weekAverage').textContent = average.average === null ? '—' : pretty(average.average);
       $('weekAverage').title = average.days ? `Average over ${average.days} ${average.days === 1 ? 'day' : 'days'}, through today` : 'This week has not started yet';
       const top = [...bySubject].sort((a,b) => b[1]-a[1])[0]; $('weekTop').textContent = top ? this.subjectName(top[0]) : '—';
       const best = summary.best;
@@ -459,18 +489,18 @@
     }
     nextBlock() {
       if (this.stale || !this.draft.running) return;
-      const kept = C.closeBlock(this.draft); this.persistDraft(); this.renderTimer(); this.renderBlocks(); this.tone();
+      const kept = C.closeBlock(this.draft,Date.now(),this.currentOs); this.persistDraft(); this.renderTimer(); this.renderBlocks(); this.tone();
       this.toast(kept ? 'Block added to the draft.' : 'Block under 2 minutes discarded.');
     }
     chooseSubject(sid) {
       if (this.stale || sid === this.draft.activeSubjectId || !this.data.subjects.some(s => s.id === sid && !s.hidden)) return;
-      const hadTime = C.draftTimes(this.draft).block > 0, kept = C.closeBlock(this.draft);
+      const hadTime = C.draftTimes(this.draft).block > 0, kept = C.closeBlock(this.draft,Date.now(),this.currentOs);
       this.draft.activeSubjectId = sid; this.persistDraft(); this.renderAll();
       if (hadTime && !kept) this.toast('Previous subject’s block under 2 minutes discarded.');
     }
     endSession() {
       if (this.stale || !C.draftTimes(this.draft).total) return;
-      C.pause(this.draft); C.closeBlock(this.draft); this.persistDraft(); this.renderBlocks(); this.reviewBlocks = C.clone(this.draft.blocks.filter(b => !b.legacyCredited));
+      C.pause(this.draft); C.closeBlock(this.draft,Date.now(),this.currentOs); this.persistDraft(); this.renderBlocks(); this.reviewBlocks = C.clone(this.draft.blocks.filter(b => !b.legacyCredited));
       if (!this.reviewBlocks.some(block => block.duration >= C.MIN_BLOCK_MS)) {
         if (this.resetDraft()) this.toast('Blocks under 2 minutes discarded. No study time saved.');
         return;
@@ -487,7 +517,7 @@
     }
     renderReview() {
       $('reviewBlocks').replaceChildren(); this.reviewBlocks.forEach((block,index) => {
-        const row = el('div',undefined,'review-block'); row.append(el('h3',`Block ${index+1}`));
+        const row = el('div',undefined,'review-block'); row.append(el('h3',`Block ${index+1}${block.os ? ' · ' + this.osLabel(block.os) : ''}`));
         const select = this.subjectSelect(block.subjectId,true); select.dataset.reviewSubject = index;
         const date = el('input'); date.type = 'date'; date.value = block.date; date.dataset.reviewDate = index;
         const duration = el('input'); duration.value = durationInput(block.duration); duration.dataset.reviewDuration = index;
@@ -528,12 +558,15 @@
       const entry = entryId ? this.data.entries.find(e => e.id === entryId) : null; this.entryId = entryId;
       $('entryTitle').textContent = entry ? 'Edit study entry' : 'Add study time'; $('entryDate').value = entry?.date || date;
       const picker = this.subjectSelect(entry?.subjectId || this.draft.activeSubjectId,true); $('entrySubject').replaceChildren(...picker.children); $('entrySubject').value = entry?.subjectId || this.draft.activeSubjectId;
-      $('entryDuration').value = entry ? durationInput(entry.duration) : ''; $('entryError').textContent = ''; this.open('entryModal'); $('entryDuration').focus();
+      $('entryDuration').value = entry ? durationInput(entry.duration) : '';
+      this.entryOsLoaded = true; $('entryOs').value = entry ? (entry.os || '') : (this.currentOs || '');
+      $('entryError').textContent = ''; this.open('entryModal'); $('entryDuration').focus();
     }
     saveEntry(event) {
       event.preventDefault(); const raw = $('entryDuration').value, direct = C.duration(raw);
       const parsed = direct ? null : C.studyLine(raw,this.data.subjects.map(s => s.name));
       const duration = direct || (parsed?.kind === 'entry' ? parsed.duration : null), date = $('entryDate').value;
+      const selectedOs = C.normalizeOs($('entryOs').value);
       let sid = $('entrySubject').value;
       if (!duration || !C.validDate(date)) { $('entryError').textContent = 'Enter a valid date and positive duration.'; return; }
       if (this.mutate(data => {
@@ -549,9 +582,16 @@
             }
           }
           Object.assign(entry,{duration,date,subjectId:sid});
+          if (this.entryOsLoaded || selectedOs) {
+            if (selectedOs) entry.os = selectedOs;
+            else delete entry.os;
+          }
         }
-        else data.entries.push({id:C.id(),date,subjectId:sid,duration,source:'manual'});
-      },'Study entry saved.')) this.close('entryModal');
+        else {
+          const entryOs = selectedOs || (!this.entryOsLoaded ? this.currentOs : undefined);
+          data.entries.push({id:C.id(),date,subjectId:sid,duration,source:'manual',...(entryOs ? {os:entryOs} : {})});
+        }
+      },'Study entry saved.')) { this.entryOsLoaded = false; this.close('entryModal'); }
     }
     editSubject(sid) {
       this.renamingSubject = sid; $('renameSubjectName').value = this.subjectName(sid); $('subjectError').textContent = '';
@@ -599,7 +639,7 @@
     invalidateSync() { this.pendingSync = null; $('applySync').disabled = true; }
     applySync() {
       if (!this.pendingSync || this.syncText !== (this.data.notes[this.syncDate] || '')) { this.toast('Notes changed. Preview again.'); return; }
-      if (this.mutate(data => C.applySync(data,this.syncDate,this.pendingSync),'Note-generated entries updated.')) this.close('syncModal');
+      if (this.mutate(data => C.applySync(data,this.syncDate,this.pendingSync,this.currentOs),'Note-generated entries updated.')) this.close('syncModal');
     }
     previewEntries(container, entries, date) {
       for (const e of entries) container.append(el('div',`${this.displayDate(date)} · ${e.subject} · ${pretty(e.duration)}`,'preview-row'));
@@ -715,7 +755,17 @@
     }
     weekText() {
       const lines = ['# Study week'];
-      for (let i=0;i<7;i++) { const date = new Date(this.week); date.setDate(date.getDate()+i); const key = C.dateKey(date), totals = C.totals(this.data,key); lines.push('',`## ${date.toLocaleDateString('en',{weekday:'long'})} ${key}`,`Total: ${pretty(totals.total)}`); for (const [sid,ms] of totals.bySubject) lines.push(`- ${this.subjectName(sid)}: ${pretty(ms)}`); if (this.data.notes[key]) lines.push('',this.data.notes[key]); }
+      for (let i=0;i<7;i++) {
+        const date = new Date(this.week); date.setDate(date.getDate()+i);
+        const key = C.dateKey(date), totals = C.totals(this.data,key);
+        const dayEntries = this.data.entries.filter(e => e.date === key);
+        lines.push('',`## ${date.toLocaleDateString('en',{weekday:'long'})} ${key}`,`Total: ${pretty(totals.total)}`);
+        for (const [sid,ms] of totals.bySubject) {
+          const osText = this.osBreakdownText(dayEntries.filter(e => e.subjectId === sid));
+          lines.push(`- ${this.subjectName(sid)}: ${pretty(ms)}${osText ? ` (${osText})` : ''}`);
+        }
+        if (this.data.notes[key]) lines.push('',this.data.notes[key]);
+      }
       return lines.join('\n');
     }
     handleAction(action,value,date) {
@@ -821,6 +871,7 @@
     }
     const remote = await res.json();
     if (!res.ok) throw new Error(remote?.error || `Shared storage returned HTTP ${res.status}.`);
+    const serverOs = C.normalizeOs(remote?.os);
     if (remote && remote.data) {
       const validData = C.validate(remote.data);
       const validDraft = remote.draft ? C.validateDraft(remote.draft, validData) : null;
@@ -830,9 +881,9 @@
       if (remote.preRestore !== undefined && remote.preRestore !== null) {
         window.localStorage.setItem('chrono_focus_pre_restore', typeof remote.preRestore === 'string' ? remote.preRestore : JSON.stringify(remote.preRestore));
       }
-      return { remoteSync: true, remoteDataRevision: validData.revision };
+      return { remoteSync: true, remoteDataRevision: validData.revision, serverOs };
     }
-    return { remoteSync: true, remoteDataRevision: null };
+    return { remoteSync: true, remoteDataRevision: null, serverOs };
   }
   async function boot() {
     try {

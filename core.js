@@ -8,6 +8,8 @@
   const KEY = 'chrono_focus_data_v2';
   const DRAFT_KEY = 'chrono_focus_draft_v2';
   const MIN_BLOCK_MS = 2 * 60000;
+  const OS_VALUES = Object.freeze(['windows', 'linux', 'macos']);
+  const OS_LABELS = Object.freeze({ windows: 'Windows', linux: 'Linux', macos: 'macOS' });
   const DEFAULTS = Object.freeze({ theme: 'emerald', precision: 2, sound: true,
     goal: 4, showGoals: false, showTimeRanges: false, weekStart: 'monday', dateFormat: 'DD/MM', chime: 0, idle: 120, confirm: 'always' });
   const clone = value => JSON.parse(JSON.stringify(value));
@@ -15,6 +17,34 @@
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
   const normalize = text => String(text).trim().replace(/\s+/g, ' ').toLowerCase();
   const positive = value => Number.isSafeInteger(value) && value > 0;
+  function normalizeOs(value) {
+    if (typeof value !== 'string') return undefined;
+    const text = value.trim().toLowerCase();
+    if (!text) return undefined;
+    if (text === 'windows' || text === 'win32' || text.includes('win')) return 'windows';
+    if (text === 'linux' || text.includes('linux') || text.includes('x11')) return 'linux';
+    if (text === 'macos' || text === 'darwin' || text.includes('mac')) return 'macos';
+    return undefined;
+  }
+  function osBreakdown(entries) {
+    const totalsByOs = new Map();
+    let unknown = 0;
+    for (const entry of entries) {
+      if (entry.os && OS_VALUES.includes(entry.os)) {
+        totalsByOs.set(entry.os, (totalsByOs.get(entry.os) || 0) + entry.duration);
+      } else {
+        unknown += entry.duration;
+      }
+    }
+    if (!totalsByOs.size) return [];
+    const parts = [];
+    for (const key of ['linux', 'windows', 'macos']) {
+      const ms = totalsByOs.get(key);
+      if (ms) parts.push({ os: key, label: OS_LABELS[key], duration: ms });
+    }
+    if (unknown) parts.push({ os: 'unknown', label: 'Other', duration: unknown });
+    return parts;
+  }
   function dateKey(date = new Date()) {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   }
@@ -127,7 +157,7 @@
     for (const e of data.entries) {
       if (e.date === date && e.source === 'sync' && e.noteLine) {
         if (!previous.has(e.noteLine)) previous.set(e.noteLine, []);
-        previous.get(e.noteLine).push(e.subjectId);
+        previous.get(e.noteLine).push({ subjectId: e.subjectId, os: e.os });
       }
     }
     const entries = []; const errors = [];
@@ -138,14 +168,15 @@
       if (parsed.kind === 'error') errors.push(`Line ${i+1}: ${parsed.error}`);
       if (parsed.kind !== 'entry') return;
       if ((excluded.get(parsed.line)||0) > 0) { excluded.set(parsed.line, excluded.get(parsed.line)-1); return; }
-      const priorSubjects = previous.get(parsed.line);
-      if (priorSubjects && priorSubjects.length) {
-        const prevId = priorSubjects.shift();
-        const prevSubject = data.subjects.find(s => s.id === prevId);
+      const priorItems = previous.get(parsed.line);
+      if (priorItems && priorItems.length) {
+        const prev = priorItems.shift();
+        const prevSubject = data.subjects.find(s => s.id === prev.subjectId);
         if (prevSubject) {
-          parsed.subjectId = prevId;
+          parsed.subjectId = prev.subjectId;
           parsed.subject = prevSubject.name;
         }
+        if (prev.os !== undefined) parsed.os = prev.os;
       }
       entries.push(parsed);
     });
@@ -164,11 +195,16 @@
     }
     data.imports.push(batch); return true;
   }
-  function applySync(data, date, parsed) {
+  function applySync(data, date, parsed, os = undefined) {
     if (parsed.errors.length) throw new Error(parsed.errors.join('\n'));
+    const fallbackOs = OS_VALUES.includes(os) ? os : undefined;
     data.entries = data.entries.filter(e => !(e.date === date && e.source === 'sync'));
-    for (const e of parsed.entries) data.entries.push({ id: id(), date, subjectId: e.subjectId || subject(data,e.subject).id,
-      duration: e.duration, source: 'sync', noteLine: e.line });
+    for (const e of parsed.entries) {
+      const entryOs = e.os !== undefined ? e.os : fallbackOs;
+      data.entries.push({ id: id(), date, subjectId: e.subjectId || subject(data,e.subject).id,
+        duration: e.duration, source: 'sync', noteLine: e.line,
+        ...(entryOs !== undefined ? { os: entryOs } : {}) });
+    }
   }
   function commitSession(data, sessionId, blocks) {
     if (data.sessions.some(s => s.id === sessionId)) return false;
@@ -176,13 +212,15 @@
     for (const b of blocks) {
       if (!positive(b.duration) || !validDate(b.date) || !data.subjects.some(s => s.id === b.subjectId)) throw new Error('Check every block’s duration, date, and subject.');
       validateTimeRange(b);
+      validateOs(b);
     }
     blocks = blocks.filter(block => block.duration >= MIN_BLOCK_MS);
     if (!blocks.length) return false;
     data.sessions.unshift({ id: sessionId, createdAt: new Date().toISOString(), legacy: false });
     for (const block of blocks) data.entries.push({ id: id(), date: block.date, subjectId: block.subjectId,
       duration: block.duration, source: 'session', sessionId,
-      ...(block.startedAt !== undefined ? {startedAt: block.startedAt, endedAt: block.endedAt} : {}) });
+      ...(block.startedAt !== undefined ? {startedAt: block.startedAt, endedAt: block.endedAt} : {}),
+      ...(block.os !== undefined ? {os: block.os} : {}) });
     return true;
   }
   function totals(data, date) {
@@ -255,6 +293,10 @@
     const validStamp = stamp => typeof stamp === 'string' && Number.isFinite(Date.parse(stamp)) && new Date(stamp).toISOString() === stamp;
     if (!validStamp(record.startedAt) || !validStamp(record.endedAt) || Date.parse(record.endedAt) < Date.parse(record.startedAt)) throw new Error('Invalid study time range.');
   }
+  function validateOs(record) {
+    if (record.os === undefined) return;
+    if (typeof record.os !== 'string' || !OS_VALUES.includes(record.os)) throw new Error('Invalid study OS.');
+  }
   function validate(input) {
     if (!input || input.version !== 2) throw new Error('Unsupported backup version.');
     const data = clone(input);
@@ -278,6 +320,7 @@
     if (!data.subjects.some(s => !s.hidden)) throw new Error('Keep at least one selectable subject.');
     for (const e of data.entries) {
       validateTimeRange(e);
+      validateOs(e);
       if (!validDate(e.date) || !positive(e.duration) || !subjects.has(e.subjectId) || !['manual','legacy','session','sync','import'].includes(e.source)) throw new Error('Invalid study entry.');
       if (e.source === 'session' && !sessions.has(e.sessionId)) throw new Error('Entry references a missing session.');
       if (e.source === 'import' && !batches.has(e.importId)) throw new Error('Entry references a missing import.');
@@ -322,12 +365,14 @@
     draft.startedAt = draft.running ? now : 0;
   }
   function pause(draft, now = Date.now()) { checkpoint(draft,now); draft.running = false; draft.startedAt = 0; }
-  function closeBlock(draft, now = Date.now()) {
+  function closeBlock(draft, now = Date.now(), os = undefined) {
     checkpoint(draft,now);
     if (!draft.blockElapsed) return false;
     const keep = draft.blockElapsed >= MIN_BLOCK_MS;
+    const blockOs = OS_VALUES.includes(os) ? os : undefined;
     if (keep) draft.blocks.push({ duration: draft.blockElapsed, subjectId: draft.activeSubjectId, date: dateKey(new Date(draft.blockStartedAt ?? now)), legacyCredited: false,
-      ...(draft.blockStartedAt !== undefined ? {startedAt: new Date(draft.blockStartedAt).toISOString(), endedAt: new Date(draft.blockEndedAt).toISOString()} : {}) });
+      ...(draft.blockStartedAt !== undefined ? {startedAt: new Date(draft.blockStartedAt).toISOString(), endedAt: new Date(draft.blockEndedAt).toISOString()} : {}),
+      ...(blockOs !== undefined ? {os: blockOs} : {}) });
     else draft.elapsed -= draft.blockElapsed;
     delete draft.blockStartedAt; delete draft.blockEndedAt;
     delete draft.blockRangeUnknown;
@@ -344,7 +389,7 @@
       || typeof draft.needsReview !== 'boolean' || typeof draft.legacyNotice !== 'boolean') throw new Error('Invalid active draft.');
     for (const b of draft.blocks) if (!positive(b.duration) || !validDate(b.date)
       || !data.subjects.some(s => s.id === b.subjectId) || typeof b.legacyCredited !== 'boolean') throw new Error('Invalid draft block.');
-    for (const b of draft.blocks) validateTimeRange(b);
+    for (const b of draft.blocks) { validateTimeRange(b); validateOs(b); }
     if (draft.blockRangeUnknown !== undefined && typeof draft.blockRangeUnknown !== 'boolean') throw new Error('Invalid draft time range state.');
     if ((draft.blockStartedAt !== undefined || draft.blockEndedAt !== undefined)
       && (!Number.isSafeInteger(draft.blockStartedAt) || !Number.isSafeInteger(draft.blockEndedAt)
@@ -383,7 +428,7 @@
       return this.commit(next => { Object.assign(next,previous); });
     }
   }
-  return { KEY, DRAFT_KEY, MIN_BLOCK_MS, DEFAULTS, clone, id, normalize, positive, dateKey, validDate, settings, empty,
+  return { KEY, DRAFT_KEY, MIN_BLOCK_MS, OS_VALUES, OS_LABELS, DEFAULTS, clone, id, normalize, positive, normalizeOs, osBreakdown, dateKey, validDate, settings, empty,
     subject, allocate, duration, studyLine, parseDate, parseImport, syncEntries, applyImport, applySync,
     commitSession, totals, weekSummary, bestDay, weekAverage, migrate, validate, backup, newDraft, draftTimes, checkpoint, pause, closeBlock, validateDraft, Store };
 });

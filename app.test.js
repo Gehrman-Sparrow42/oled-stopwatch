@@ -17,7 +17,7 @@ function harness(seed = {}) {
   const context = { ChronoCore:C, localStorage:storage, Date, JSON, Map, Set, performance, setTimeout, clearTimeout,
     requestAnimationFrame(callback){const id=++frameId; frames.set(id,callback); return id;},cancelAnimationFrame(id){frames.delete(id);},
     document:{readyState:'loading',hidden:false,title:'',documentElement:{dataset:{}},body:{classList:{contains:name=>classes.has(name),toggle(name,enabled){if(enabled) classes.add(name); else classes.delete(name);}}},addEventListener(){},getElementById:node,querySelectorAll:() => [],
-      createElement(tag) { return {tag,dataset:{},children:[],listeners:{},textContent:'',append(...children){this.children.push(...children);},addEventListener(event,callback){this.listeners[event]=callback;}}; },
+      createElement(tag) { return {tag,dataset:{},children:[],listeners:{},textContent:'',classList:{add(){},remove(){},toggle(){}},setAttribute(){},append(...children){this.children.push(...children);},addEventListener(event,callback){this.listeners[event]=callback;}}; },
       querySelector(selector) { const match = selector.match(/data-review-(subject|date|duration)="(\d+)"/); return match ? node(match[1]+match[2]) : null; }} };
   context.window = context;
   vm.runInNewContext(fs.readFileSync(require.resolve('./app.js'),'utf8'),context);
@@ -431,4 +431,45 @@ test('remote file sync queues commits with expected revisions and marks stale on
   await app.syncQueue;
   assert.equal(app.stale, true);
   assert.match(app.warning, /updated elsewhere/i);
+});
+
+test('notebook and entry rows display per-OS breakdowns and manual entries record current OS', () => {
+  const data = fixture();
+  const [math] = data.subjects;
+  const twoHours = 2 * 60 * 60000;
+  C.commitSession(data, 'os-linux', [{ date, subjectId: math.id, duration: twoHours, os: 'linux' }]);
+  C.commitSession(data, 'os-win', [{ date, subjectId: math.id, duration: twoHours, os: 'windows' }]);
+  const { app, node } = harness({ [C.KEY]: JSON.stringify(data) });
+  app.load();
+  app.currentOs = 'linux';
+  app.week = app.weekStart(new Date(date + 'T12:00:00'));
+  app.renderDiary();
+
+  assert.equal(node('weekOsBreakdown').textContent, 'Linux 2h 0m · Windows 2h 0m');
+  assert.equal(node('weekOsBreakdown').hidden, false);
+
+  const collectText = el => [el.textContent || '', ...(el.children || []).flatMap(collectText)].join(' ');
+  const dayCard = node('daysList').children.find(card => card.dataset.date === date);
+  const cardText = collectText(dayCard);
+  assert.match(cardText, /Linux 2h 0m/);
+  assert.match(cardText, /Windows 2h 0m/);
+  assert.match(app.weekText(), /Math: 4h 0m \(Linux 2h 0m · Windows 2h 0m\)/);
+
+  const entriesList = app.entriesUI(app.data.entries);
+  const entriesText = collectText(entriesList);
+  assert.match(entriesText, /session · Linux/);
+  assert.match(entriesText, /session · Windows/);
+
+  // Adding a manual entry via the modal defaults to currentOs; editing allows changing OS.
+  app.openEntry(date);
+  assert.equal(node('entryOs').value, 'linux');
+  node('entryDuration').value = '30m';
+  app.saveEntry({ preventDefault() {} });
+  const created = app.data.entries.at(-1);
+  assert.equal(created.os, 'linux');
+
+  app.openEntry(null, created.id);
+  node('entryOs').value = 'windows';
+  app.saveEntry({ preventDefault() {} });
+  assert.equal(app.data.entries.find(e => e.id === created.id).os, 'windows');
 });

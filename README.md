@@ -22,7 +22,7 @@ Run from the repository root:
 python server.py
 ```
 
-The server binds to `http://127.0.0.1:24810` and syncs records, notes, settings, and active drafts to `data/chrono-state.json` (git-ignored) via `/api/state`, with atomic writes and rolling automatic backups in `data/backups/`. This allows Windows and Linux (or multiple browsers on the same machine) to share the same study history dynamically.
+The server binds to `http://127.0.0.1:24810` and syncs records, notes, settings, and active drafts to `data/chrono-state.json` (git-ignored) via `/api/state`, with atomic writes and rolling automatic backups in `data/backups/`. This allows Windows and Linux (or multiple browsers on the same machine) to share the same study history dynamically. New timer blocks, manual entries, and synced note entries automatically record their originating OS (`Linux`, `Windows`, or `macOS`) without backfilling historical records, and the weekly notebook displays per-subject, daily, and weekly OS breakdowns alongside each entry's origin.
 
 For silent Windows startup without a console window, run `install_windows_autostart.bat` once (which registers `run_background.vbs` in Windows Startup). Opening `index.html` directly via `file://` automatically redirects to `http://127.0.0.1:24810/` when the local sync server is running and initialized, and falls back to browser `localStorage` if the server is offline.
 
